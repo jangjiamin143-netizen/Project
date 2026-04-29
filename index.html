@@ -1,0 +1,322 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Play, Square, Terminal, FileText, Code2, ShieldAlert, 
+  Megaphone, User, Cpu, Activity, CheckCircle2, AlertCircle, Loader2
+} from 'lucide-react';
+
+// ----------------------------------------------------------------------
+// 1. Gemini API 基础配置与请求工具 (包含重试逻辑)
+// ----------------------------------------------------------------------
+const apiKey = ""; // 运行环境会自动注入 API Key
+
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+const fetchWithRetry = async (prompt, maxRetries = 5) => {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    systemInstruction: { parts: [{ text: "你是一个专业的软件研发团队成员。请用专业的中文回答，保持格式清晰。" }] }
+  };
+
+  let retries = 0;
+  const backoff = [1000, 2000, 4000, 8000, 16000];
+
+  while (retries <= maxRetries) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) {
+        throw new Error(`API 错误: ${response.status}`);
+      }
+
+      const data = await response.json();
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) throw new Error("返回数据格式异常");
+      return text;
+    } catch (error) {
+      if (retries === maxRetries) throw error;
+      await delay(backoff[retries]);
+      retries++;
+    }
+  }
+};
+
+// ----------------------------------------------------------------------
+// 2. 主应用程序组件
+// ----------------------------------------------------------------------
+export default function App() {
+  // --- 状态管理 ---
+  const [idea, setIdea] = useState("一个给独立开发者用的极简番茄钟，带有赛博朋克风格的UI，并且可以记录每次专注所写代码的行数。");
+  const [isRunning, setIsRunning] = useState(false);
+  const [currentStep, setCurrentStep] = useState(0); // 0: 待机, 1: PM, 2: Dev, 3: QA, 4: Ops, 5: 完成
+  const [logs, setLogs] = useState([]);
+  const [activeTab, setActiveTab] = useState('logs');
+  
+  // 存储各个 Agent 生成的产物
+  const [artifacts, setArtifacts] = useState({
+    prd: "",
+    code: "",
+    qa: "",
+    ops: ""
+  });
+
+  const logsEndRef = useRef(null);
+
+  // 自动滚动日志
+  useEffect(() => {
+    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [logs]);
+
+  // 添加日志的辅助函数
+  const addLog = (message, type = 'info') => {
+    const time = new Date().toLocaleTimeString();
+    setLogs(prev => [...prev, { time, message, type }]);
+  };
+
+  // --- 核心 Multi-Agent 逻辑流 ---
+  const startVirtualTeam = async () => {
+    if (!idea.trim() || isRunning) return;
+    
+    setIsRunning(true);
+    setCurrentStep(1);
+    setLogs([]);
+    setArtifacts({ prd: "", code: "", qa: "", ops: "" });
+    setActiveTab('logs');
+    addLog(`🚀 启动虚拟开发团队，项目愿景: "${idea}"`, 'system');
+
+    try {
+      // Agent 1: 产品经理 (PM)
+      addLog("👨‍💼 [产品经理 Agent] 正在进行长链推理，拆解需求并生成 PRD...", "process");
+      const pmPrompt = `你是一个资深产品经理。用户提供了一个粗略的产品灵感：【${idea}】。
+请基于此灵感，写一份结构清晰、精简的 PRD（产品需求文档）。
+包含：1. 一句话产品定位 2. 核心功能列表(P0/P1) 3. 简单的数据库表结构建议。只输出 Markdown 格式。`;
+      
+      const prdResult = await fetchWithRetry(pmPrompt);
+      setArtifacts(prev => ({ ...prev, prd: prdResult }));
+      addLog("✅ [产品经理 Agent] PRD 生成完毕。", "success");
+
+      // Agent 2: 全栈开发 (Dev)
+      setCurrentStep(2);
+      addLog("👨‍💻 [全栈开发 Agent] 正在读取 PRD，构建核心代码...", "process");
+      const devPrompt = `你是一个 10x 程序员。基于以下 PRD，编写核心代码：
+【PRD内容】
+${prdResult}
+
+请输出：1. 一个核心的 React 组件代码 2. 一段对应的 Node.js/Express 伪代码 API 接口。
+请在代码块中使用 \`\`\`jsx 和 \`\`\`javascript 标记。`;
+      
+      const codeResult = await fetchWithRetry(devPrompt);
+      setArtifacts(prev => ({ ...prev, code: codeResult }));
+      addLog("✅ [全栈开发 Agent] 核心代码与 API 接口生成完毕。", "success");
+
+      // Agent 3: 测试工程师 (QA)
+      setCurrentStep(3);
+      addLog("🕵️ [测试工程师 Agent] 正在审查代码，进行自动化找茬...", "process");
+      const qaPrompt = `你是一个苛刻的 QA 工程师。请审查以下全栈开发生成的代码：
+【代码内容】
+${codeResult}
+
+请输出：1. 发现的 2 个潜在风险或 Bug 2. 针对核心业务逻辑的 3 个测试用例（Test Cases）。`;
+      
+      const qaResult = await fetchWithRetry(qaPrompt);
+      setArtifacts(prev => ({ ...prev, qa: qaResult }));
+      addLog("✅ [测试工程师 Agent] 代码审查与测试用例生成完毕。", "success");
+
+      // Agent 4: 运营专家 (Ops)
+      setCurrentStep(4);
+      addLog("📢 [运营专家 Agent] 正在提炼产品卖点，撰写推广文案...", "process");
+      const opsPrompt = `你是一个增长黑客（Growth Hacker）。我们的产品已经研发完毕，以下是它的 PRD：
+【PRD内容】
+${prdResult}
+
+请写出：1. 一段用于 Product Hunt 发布的一句话 Slogan 2. 一篇用于发布的引人注目的短文案（包含 Emoji）。`;
+      
+      const opsResult = await fetchWithRetry(opsPrompt);
+      setArtifacts(prev => ({ ...prev, ops: opsResult }));
+      addLog("✅ [运营专家 Agent] 发版文案准备就绪。", "success");
+
+      // 完成
+      setCurrentStep(5);
+      addLog("🎉 项目研发闭环完成！", "system");
+
+    } catch (error) {
+      addLog(`❌ 发生错误: ${error.message}`, 'error');
+      setCurrentStep(0);
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const stopProcess = () => {
+    // 这是一个简单的演示，实际上不能轻易中断正在等待的 fetch
+    // 这里只做状态重置
+    setIsRunning(false);
+    setCurrentStep(0);
+    addLog("🛑 用户强制终止了工作流。", "error");
+  };
+
+  // --- UI 组件 ---
+  const agents = [
+    { id: 1, name: 'PM Agent', role: '需求分析', icon: FileText, activeColor: 'text-blue-400 border-blue-500', tab: 'prd' },
+    { id: 2, name: 'Dev Agent', role: '全栈开发', icon: Code2, activeColor: 'text-green-400 border-green-500', tab: 'code' },
+    { id: 3, name: 'QA Agent', role: '质量保证', icon: ShieldAlert, activeColor: 'text-yellow-400 border-yellow-500', tab: 'qa' },
+    { id: 4, name: 'Ops Agent', role: '增长运营', icon: Megaphone, activeColor: 'text-purple-400 border-purple-500', tab: 'ops' },
+  ];
+
+  return (
+    <div className="min-h-screen bg-gray-900 text-gray-100 font-sans flex flex-col">
+      {/* 顶部导航 */}
+      <header className="bg-gray-800 border-b border-gray-700 p-4 flex items-center justify-between shadow-md">
+        <div className="flex items-center space-x-3">
+          <Cpu className="w-8 h-8 text-indigo-500" />
+          <h1 className="text-xl font-bold tracking-wider">Multi-Agent 虚拟开发团队</h1>
+        </div>
+        <div className="flex items-center space-x-2 text-sm text-gray-400">
+          <Activity className="w-4 h-4" />
+          <span>状态: {isRunning ? '运行中...' : '待机'}</span>
+        </div>
+      </header>
+
+      <main className="flex-1 flex overflow-hidden">
+        {/* 左侧：Agent 状态面板 */}
+        <aside className="w-64 bg-gray-800 border-r border-gray-700 p-4 flex flex-col space-y-4 overflow-y-auto">
+          <h2 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Agent 编排流水线</h2>
+          
+          {agents.map((agent) => {
+            const Icon = agent.icon;
+            const isActive = currentStep === agent.id;
+            const isDone = currentStep > agent.id;
+            
+            return (
+              <div 
+                key={agent.id} 
+                className={`p-3 rounded-lg border-l-4 transition-all duration-300 bg-gray-700/50 
+                  ${isActive ? `${agent.activeColor} bg-gray-700 shadow-lg scale-105` : 'border-gray-600'}
+                  ${isDone ? 'border-green-600 opacity-70' : ''}
+                `}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center space-x-2">
+                    <Icon className={`w-5 h-5 ${isActive ? 'animate-pulse' : ''}`} />
+                    <span className="font-medium">{agent.name}</span>
+                  </div>
+                  {isDone && <CheckCircle2 className="w-4 h-4 text-green-500" />}
+                  {isActive && <Loader2 className="w-4 h-4 animate-spin text-gray-400" />}
+                </div>
+                <div className="text-xs text-gray-400 ml-7">{agent.role}</div>
+              </div>
+            );
+          })}
+
+          <div className="mt-auto pt-6">
+             <div className="bg-indigo-900/30 border border-indigo-500/30 p-3 rounded-md">
+                <h3 className="text-xs text-indigo-300 font-bold mb-1">💡 Token 消耗预估</h3>
+                <p className="text-xs text-indigo-200/70">
+                  由于包含复杂的上下文传递与代码生成，单次完整流水线预计消耗约 4K-6K Token。
+                </p>
+             </div>
+          </div>
+        </aside>
+
+        {/* 右侧：主工作区 */}
+        <section className="flex-1 flex flex-col bg-gray-900">
+          
+          {/* 输入区域 */}
+          <div className="p-6 border-b border-gray-800">
+            <label className="block text-sm font-medium text-gray-300 mb-2">一句话产品灵感 (Idea Input)</label>
+            <div className="flex space-x-4">
+              <textarea
+                className="flex-1 bg-gray-800 border border-gray-700 text-gray-100 rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none h-16"
+                value={idea}
+                onChange={(e) => setIdea(e.target.value)}
+                placeholder="描述你想开发的产品..."
+                disabled={isRunning}
+              />
+              <div className="flex flex-col space-y-2">
+                {!isRunning ? (
+                  <button 
+                    onClick={startVirtualTeam}
+                    className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg px-6 flex items-center justify-center transition-colors"
+                  >
+                    <Play className="w-5 h-5 mr-2" /> 运行团队
+                  </button>
+                ) : (
+                  <button 
+                    onClick={stopProcess}
+                    className="flex-1 bg-red-600 hover:bg-red-700 text-white font-medium rounded-lg px-6 flex items-center justify-center transition-colors"
+                  >
+                    <Square className="w-5 h-5 mr-2" /> 终止
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 内容切换 Tab */}
+          <div className="flex bg-gray-800 px-4 pt-2 border-b border-gray-700 overflow-x-auto scrollbar-hide">
+            <button onClick={() => setActiveTab('logs')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${activeTab === 'logs' ? 'border-indigo-500 text-indigo-400' : 'border-transparent text-gray-400 hover:text-gray-300'}`}>
+              <Terminal className="w-4 h-4 inline-block mr-2" /> 执行日志
+            </button>
+            <button onClick={() => setActiveTab('prd')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${activeTab === 'prd' ? 'border-blue-500 text-blue-400' : 'border-transparent text-gray-400 hover:text-gray-300'}`}>
+              <FileText className="w-4 h-4 inline-block mr-2" /> 产品文档 (PM)
+            </button>
+            <button onClick={() => setActiveTab('code')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${activeTab === 'code' ? 'border-green-500 text-green-400' : 'border-transparent text-gray-400 hover:text-gray-300'}`}>
+              <Code2 className="w-4 h-4 inline-block mr-2" /> 核心代码 (Dev)
+            </button>
+            <button onClick={() => setActiveTab('qa')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${activeTab === 'qa' ? 'border-yellow-500 text-yellow-400' : 'border-transparent text-gray-400 hover:text-gray-300'}`}>
+              <ShieldAlert className="w-4 h-4 inline-block mr-2" /> 测试报告 (QA)
+            </button>
+            <button onClick={() => setActiveTab('ops')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${activeTab === 'ops' ? 'border-purple-500 text-purple-400' : 'border-transparent text-gray-400 hover:text-gray-300'}`}>
+              <Megaphone className="w-4 h-4 inline-block mr-2" /> 运营文案 (Ops)
+            </button>
+          </div>
+
+          {/* 内容展示区 */}
+          <div className="flex-1 overflow-y-auto p-6 bg-[#0d1117]">
+            {activeTab === 'logs' && (
+              <div className="font-mono text-sm space-y-2">
+                {logs.length === 0 ? (
+                  <div className="text-gray-600 flex items-center justify-center h-full">等待启动指令...</div>
+                ) : (
+                  logs.map((log, index) => (
+                    <div key={index} className={`flex items-start ${
+                      log.type === 'error' ? 'text-red-400' : 
+                      log.type === 'success' ? 'text-green-400' : 
+                      log.type === 'system' ? 'text-indigo-400' : 'text-gray-300'
+                    }`}>
+                      <span className="text-gray-600 mr-3 shrink-0">[{log.time}]</span>
+                      <span>{log.message}</span>
+                    </div>
+                  ))
+                )}
+                <div ref={logsEndRef} />
+              </div>
+            )}
+
+            {activeTab !== 'logs' && (
+              <div className="text-gray-200 text-sm">
+                {!artifacts[activeTab] ? (
+                  <div className="flex flex-col items-center justify-center h-48 text-gray-500">
+                    {currentStep > 0 && currentStep <= agents.find(a => a.tab === activeTab)?.id ? (
+                      <><Loader2 className="w-8 h-8 animate-spin mb-4" />正在生成内容，请稍候...</>
+                    ) : (
+                      <><AlertCircle className="w-8 h-8 mb-4 opacity-50" />暂无数据，请先运行工作流或等待当前节点完成。</>
+                    )}
+                  </div>
+                ) : (
+                  <pre className="whitespace-pre-wrap font-sans leading-relaxed p-4 bg-gray-800 rounded-lg border border-gray-700 text-gray-300">
+                    {artifacts[activeTab]}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
